@@ -1,20 +1,21 @@
 import Phaser from 'phaser';
+import { sound } from '../audio/sound';
 import { i18n } from '../i18n';
 import { InkButterfly } from '../render/butterfly';
 import { MOUNTAIN_BLEED, MOUNTAIN_LAYERS, ensureInkTextures } from '../render/paper';
-import { H, INK, INK_SOFT, SEAL, W, inkText } from '../theme';
+import { H, INK, INK_SOFT, W, inkText } from '../theme';
+import { addMuteButton } from '../ui/muteButton';
 
-const ANALECTS_2_4 = ['子曰', '吾十有五而志于学', '三十而立', '四十而不惑', '五十而知天命', '六十而耳顺', '七十而从心所欲不逾矩'];
 const STUDIOS = 'SONG Labs × Pine+Rain Studio';
 const HOLD_MS = 1400;
 const PAPER_RGB = [239, 232, 218] as const;
-const CX = W / 2 - 60;
-const GLYPH_ALPHA = 0.45;
+const CX = W / 2;
 
 export class TitleScene extends Phaser.Scene {
   private ready = false;
   private armed = true;
   private holding = false;
+  private readonly holdKeys = new Set<string>();
   private held = 0;
   private leaving = false;
 
@@ -23,14 +24,14 @@ export class TitleScene extends Phaser.Scene {
   private cardCredit!: Phaser.GameObjects.Text;
   private mountains: Phaser.GameObjects.Image[] = [];
   private mists: Phaser.GameObjects.Image[] = [];
-  private glyphs: Phaser.GameObjects.Text[] = [];
-  private seal!: Phaser.GameObjects.Rectangle;
   private title!: Phaser.GameObjects.Text;
   private titleHalo!: Phaser.GameObjects.Text;
   private subtitle!: Phaser.GameObjects.Text;
   private prompt!: Phaser.GameObjects.Text;
   private stroke!: Phaser.GameObjects.Graphics;
   private langButton!: Phaser.GameObjects.Text;
+  private muteButton!: Phaser.GameObjects.Text;
+  private muteAlpha = 0.85;
   private footer!: Phaser.GameObjects.Container;
   private skipHint!: Phaser.GameObjects.Text;
   private butterfly?: InkButterfly;
@@ -48,16 +49,15 @@ export class TitleScene extends Phaser.Scene {
     this.ready = false;
     this.armed = true;
     this.holding = false;
+    this.holdKeys.clear();
     this.held = 0;
     this.leaving = false;
     this.mountains = [];
     this.mists = [];
-    this.glyphs = [];
 
     ensureInkTextures(this);
     this.add.image(0, 0, 'paper').setOrigin(0);
     this.buildLandscape();
-    this.buildAnalects();
     this.buildCard();
     this.buildTitle();
 
@@ -66,6 +66,7 @@ export class TitleScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, off);
 
     this.bindInput();
+    sound.setMood('title');
     this.playIntro();
   }
 
@@ -84,22 +85,6 @@ export class TitleScene extends Phaser.Scene {
     }
   }
 
-  // Analects 2.4 in classical vertical columns, read right to left; always shown in the original.
-  private buildAnalects(): void {
-    const step = 28;
-    let lastX = 0;
-    let lastY = 0;
-    ANALECTS_2_4.forEach((line, col) => {
-      const x = W - 70 - col * 34;
-      [...line].forEach((ch, row) => {
-        this.glyphs.push(inkText(this, x, 82 + row * step, ch, 22, INK_SOFT).setAlpha(0));
-        lastX = x;
-        lastY = 82 + row * step;
-      });
-    });
-    this.seal = this.add.rectangle(lastX, lastY + step + 4, 18, 18, Phaser.Display.Color.HexStringToColor(SEAL).color).setAlpha(0);
-  }
-
   private buildCard(): void {
     this.bloom = this.add.image(W / 2, H / 2 - 30, 'inkbloom').setAlpha(0).setScale(0.3);
     this.cardLogo = this.add.image(W / 2, H / 2 - 40, 'songlabs').setDisplaySize(210, 210).setAlpha(0);
@@ -115,6 +100,9 @@ export class TitleScene extends Phaser.Scene {
 
     this.langButton = inkText(this, 56, 44, '', 24, INK).setPadding(12, 6, 12, 6).setAlpha(0);
     this.langButton.on('pointerdown', () => i18n.toggle());
+    this.muteButton = addMuteButton(this, 122, 44);
+    this.muteAlpha = this.muteButton.alpha;
+    this.muteButton.setAlpha(0).disableInteractive();
 
     const label = inkText(this, 0, 0, STUDIOS, 16, INK_SOFT);
     const logo = this.add.image(-label.width / 2 - 22, 0, 'songlabs-sm').setDisplaySize(30, 30);
@@ -139,11 +127,17 @@ export class TitleScene extends Phaser.Scene {
     if (keyboard) {
       keyboard.on('keydown', (e: KeyboardEvent) => {
         if (!this.ready) return this.skip();
-        if (e.code === 'ArrowRight' && this.armed) this.holding = true;
-        if (e.code === 'KeyL' && !e.repeat) i18n.toggle();
+        if (e.code === 'KeyL') {
+          if (!e.repeat) i18n.toggle();
+          return;
+        }
+        if (e.code === 'Escape' || e.code === 'KeyM' || !this.armed) return;
+        this.holding = true;
+        this.holdKeys.add(e.code);
       });
       keyboard.on('keyup', (e: KeyboardEvent) => {
-        if (e.code === 'ArrowRight') this.holding = false;
+        this.holdKeys.delete(e.code);
+        if (this.holdKeys.size === 0) this.holding = false;
         this.armed = true;
       });
     }
@@ -182,11 +176,7 @@ export class TitleScene extends Phaser.Scene {
     });
     this.mists.forEach((m, i) => this.fade(m, m.getData('alpha') as number, 3000, 6800 + i * 250));
 
-    // III. The passage writes itself, column by column.
-    this.glyphs.forEach((g, i) => this.fade(g, GLYPH_ALPHA, 700, 8200 + i * 55));
-    this.fade(this.seal, 0.8, 700, 8400 + this.glyphs.length * 55);
-
-    // IV. A butterfly meanders across; the title condenses as it passes.
+    // III. A butterfly meanders across; the title condenses as it passes.
     this.time.delayedCall(9400, () => this.releaseButterfly());
     this.tweens.add({ targets: this.titleHalo, scale: { from: 1.14, to: 1.02 }, duration: 3200, delay: 11200, ease: 'Sine.easeOut' });
     this.tweens.add({ targets: this.titleHalo, alpha: 0.22, duration: 1600, delay: 11200, yoyo: true, ease: 'Sine.easeInOut' });
@@ -228,8 +218,6 @@ export class TitleScene extends Phaser.Scene {
     [this.bloom, this.cardLogo, this.cardCredit, this.titleHalo].forEach((o) => o.setAlpha(0));
     this.mountains.forEach((m) => m.setY(0).setAlpha(1));
     this.mists.forEach((m) => m.setAlpha(m.getData('alpha') as number));
-    this.glyphs.forEach((g) => g.setAlpha(GLYPH_ALPHA));
-    this.seal.setAlpha(0.8);
     this.title.setAlpha(1).setScale(1);
     this.subtitle.setAlpha(0.9);
 
@@ -244,6 +232,8 @@ export class TitleScene extends Phaser.Scene {
     this.fade(this.skipHint, 0, 600, 0);
     this.fade([this.footer, this.langButton], 0.9, 1400, 0);
     this.langButton.setInteractive({ useHandCursor: true });
+    this.muteButton.setInteractive({ useHandCursor: true });
+    this.tweens.add({ targets: this.muteButton, alpha: sound.muted ? 0.35 : this.muteAlpha, duration: 1400 });
     this.tweens.add({ targets: this.prompt, alpha: 0.9, duration: 1200, ease: 'Sine.easeOut' });
     this.tweens.add({ targets: this.prompt, alpha: { from: 0.9, to: 0.35 }, duration: 2200, delay: 1200, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
   }
@@ -268,8 +258,9 @@ export class TitleScene extends Phaser.Scene {
 
     if (p >= 1) {
       this.leaving = true;
+      sound.begin();
       this.cameras.main.fadeOut(1400, ...PAPER_RGB);
-      this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => this.scene.start('prologue'));
+      this.cameras.main.once(Phaser.Cameras.Scene2D.Events.FADE_OUT_COMPLETE, () => this.scene.start('journey'));
     }
   }
 }

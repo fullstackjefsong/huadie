@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { PrologueScene } from './scenes/PrologueScene';
+import { sound } from './audio/sound';
+import { JourneyScene } from './scenes/JourneyScene';
 import { TitleScene } from './scenes/TitleScene';
 import { H, PAPER, W } from './theme';
 
@@ -11,11 +12,14 @@ const game = new Phaser.Game({
   backgroundColor: PAPER,
   scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
   render: { antialias: true },
-  scene: [TitleScene, PrologueScene],
+  input: { activePointers: 2 },
+  // All sound is synthesized by src/audio, so Phaser's own audio system is not needed.
+  audio: { noAudio: true },
+  scene: [TitleScene, JourneyScene],
 });
 
 if (import.meta.env.DEV) {
-  (window as unknown as { game: Phaser.Game }).game = game;
+  Object.assign(window, { game, sound });
 }
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
