@@ -1,8 +1,9 @@
 import Phaser from 'phaser';
 import { sound, type Mood } from '../audio/sound';
 import {
-  BODY, FREE, FREE_BLOSSOMS, JUMP, KINDS, LEGS, STATIONS,
-  baseCharge, fall, overlapsX, timeToApex, type Body, type KindId, type Leg,
+  BODY, BUG_TIME, B_SPEED, FREE, FREE_BLOSSOMS, INPUT_LAG, JUMP, KINDS, LEGS, STATIONS, UPDATE,
+  baseCharge, bugOf, buildCourse, fall, flipPoint, overlapsX, timeToApex,
+  type Body, type Bug, type KindId, type Leg, type Run,
 } from '../game/life';
 import { i18n, type Key } from '../i18n';
 import { InkButterfly } from '../render/butterfly';
@@ -37,6 +38,11 @@ type Phase = 'road' | 'choice' | 'outcome' | 'finale';
 type MoteKind = 'dust' | 'puff' | 'petal' | 'mist' | 'note' | 'splash';
 interface Mote { x: number; y: number; vx: number; vy: number; life: number; max: number; kind: MoteKind; size: number }
 type OutcomeMode = 'a' | 'b' | 'arrival';
+/** How a life closes: as a butterfly, quietly at seventy, or when the charge runs out. */
+type Ending = 'butterfly' | 'seventy' | 'spent';
+const WEAK_JUMP = 0.07;
+const LIKES_PER_SECOND = 22;
+const LIKES_PER_CLEAR = 70;
 
 const SEAL_COLOR = Phaser.Display.Color.HexStringToColor(SEAL).color;
 const SOFT_COLOR = Phaser.Display.Color.HexStringToColor(INK_SOFT).color;
@@ -47,7 +53,20 @@ export class JourneyScene extends Phaser.Scene {
   private phase: Phase = 'road';
   private distance = 0;
   private elapsed = 0;
-  private wear = 0;
+  /** Charge lost to stumbles at the stations' price. */
+  private slips = 0;
+  /** Charge lost because of the path: its constant drain, its own obstacles, and the higher price of every stumble on it. */
+  private pathCost = 0;
+  private likes = 0;
+  private path: ('a' | 'b')[] = [];
+  private readonly installed = new Set<number>();
+  private lateInstalls: number[] = [];
+  private bugs: { type: Bug; time: number }[] = [];
+  private pendingJump = -1;
+  private course: Run[] = [];
+  private readonly cleared = new Set<number>();
+  private ending: Ending = 'butterfly';
+  private restAlpha = 1;
   private gait = 0;
   private readonly body: Body = { lift: 0, velocity: 0 };
   private jumpBuffer = 0;
@@ -86,6 +105,9 @@ export class JourneyScene extends Phaser.Scene {
   private chargeTrack!: Phaser.GameObjects.Rectangle;
   private chargeFill!: Phaser.GameObjects.Rectangle;
   private bloomCount!: Phaser.GameObjects.Text;
+  private softwareLabel!: Phaser.GameObjects.Text;
+  private likesLabel!: Phaser.GameObjects.Text;
+  private fog!: Phaser.GameObjects.Graphics;
   private hint!: Phaser.GameObjects.Text;
   private touchControls: Phaser.GameObjects.Text[] = [];
   private milestoneLabels: Phaser.GameObjects.Text[] = [];
@@ -113,6 +135,7 @@ export class JourneyScene extends Phaser.Scene {
     this.scenery = this.add.graphics();
     this.avatar = this.add.graphics();
     this.fx = this.add.graphics().setDepth(2);
+    this.fog = this.add.graphics().setDepth(4);
     this.butterfly = new InkButterfly(this, PLAYER_X, GROUND_Y - 80, 1.25).setDepth(15).setVisible(false);
 
     this.addHud();
@@ -129,14 +152,23 @@ export class JourneyScene extends Phaser.Scene {
       : null);
     this.bindInput();
     const off = i18n.onChange(() => this.refreshText());
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, off);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      off();
+      sound.setBright(false);
+    });
 
+    // DEV: ?leg=N starts at leg N, and ?path=abab… chooses each earlier station (default: all stations taken).
     let first = 0;
+    let plan = '';
     if (import.meta.env.DEV) {
-      const requested = Number(new URLSearchParams(location.search).get('leg'));
+      const params = new URLSearchParams(location.search);
+      const requested = Number(params.get('leg'));
       if (Number.isInteger(requested) && requested > 0 && requested < LEGS.length) first = requested;
+      plan = params.get('path') ?? '';
     }
-    this.startLeg(first, true);
+    this.resetLife();
+    for (let i = 0; i < first; i++) this.decide(i, plan[i] === 'b' ? 'b' : 'a');
+    this.startLeg(first);
   }
 
   // ─── layout ──────────────────────────────────────────────────────────────
@@ -147,7 +179,9 @@ export class JourneyScene extends Phaser.Scene {
     this.chargeLabel = inkText(this, 74, 130, '', 15, INK_SOFT).setOrigin(0, 0.5).setDepth(10);
     this.chargeTrack = this.add.rectangle(74, 151, 110, 8, 0x8c8272, 0.2).setOrigin(0, 0.5).setDepth(10);
     this.chargeFill = this.add.rectangle(74, 151, 110, 5, SEAL_COLOR).setOrigin(0, 0.5).setDepth(10);
-    this.bloomCount = inkText(this, 74, 182, '', 17, SEAL).setOrigin(0, 0.5).setDepth(10).setVisible(false);
+    this.bloomCount = inkText(this, 74, 234, '', 17, SEAL).setOrigin(0, 0.5).setDepth(10).setVisible(false);
+    this.softwareLabel = inkText(this, 74, 178, '', 15, INK_SOFT).setOrigin(0, 0.5).setDepth(10).setVisible(false);
+    this.likesLabel = inkText(this, 74, 206, '', 17, SEAL).setOrigin(0, 0.5).setDepth(10).setVisible(false);
     this.languageButton = inkText(this, W - 54, 46, '', 20, INK).setPadding(12, 6, 12, 6).setDepth(30);
     this.languageButton.setInteractive({ useHandCursor: true }).on('pointerdown', () => i18n.toggle());
     this.muteButton = addMuteButton(this, W - 118, 46);
@@ -176,10 +210,10 @@ export class JourneyScene extends Phaser.Scene {
   private addFinale(): void {
     const veil = this.add.rectangle(W / 2, H / 2, W, H, PAPER_COLOR, 0.8);
     this.finaleText = {
-      title: inkText(this, W / 2, H * 0.2, '', 42, INK),
-      verse: inkText(this, W / 2, H * 0.38, '', 22, INK_SOFT).setWordWrapWidth(900, true).setLineSpacing(10),
-      charge: inkText(this, W / 2, H * 0.56, '', 19, SEAL).setWordWrapWidth(900, true),
-      credit: inkText(this, W / 2, H * 0.66, '', 16, INK_SOFT).setAlpha(0.75),
+      title: inkText(this, W / 2, H * 0.15, '', 42, INK),
+      verse: inkText(this, W / 2, H * 0.3, '', 22, INK_SOFT).setWordWrapWidth(900, true).setLineSpacing(10),
+      charge: inkText(this, W / 2, H * 0.56, '', 19, SEAL).setWordWrapWidth(940, true).setLineSpacing(8),
+      credit: inkText(this, W / 2, H * 0.74, '', 16, INK_SOFT).setAlpha(0.75),
       restart: inkText(this, W / 2 - 190, H * 0.84, '', 18, INK_SOFT).setPadding(16, 8, 16, 8),
       back: inkText(this, W / 2 + 190, H * 0.84, '', 18, INK_SOFT).setPadding(16, 8, 16, 8),
     };
@@ -191,10 +225,10 @@ export class JourneyScene extends Phaser.Scene {
     [...this.milestoneLabels, ...this.obstacleLabels].forEach((label) => label.destroy());
     this.glyphs.forEach((glyph) => glyph?.destroy());
     this.milestoneLabels = this.current.marks.map(() => inkText(this, 0, GROUND_Y + 62, '', 15, INK_SOFT).setAlpha(0.7));
-    this.obstacleLabels = this.current.obstacles.map(() =>
+    this.obstacleLabels = this.course.map(() =>
       inkText(this, 0, 0, '', 15, INK_SOFT).setWordWrapWidth(230, true).setVisible(false).setDepth(3),
     );
-    this.glyphs = this.current.obstacles.map(({ kind }) => KINDS[kind].glyph
+    this.glyphs = this.course.map(({ kind }) => KINDS[kind].glyph
       ? inkText(this, 0, 0, '', 18, kind === 'likes' ? SEAL : INK).setVisible(false).setDepth(3)
       : null);
   }
@@ -203,9 +237,9 @@ export class JourneyScene extends Phaser.Scene {
     this.languageButton.setText(i18n.t('langToggle'));
     this.touchControls.forEach((label, index) => label.setText(i18n.t(TOUCH_KEYS[ACTIONS[index]])));
     this.milestoneLabels.forEach((label, index) => label.setText(i18n.t(this.current.marks[index].key)));
-    this.obstacleLabels.forEach((label, index) => label.setText(i18n.t(KINDS[this.current.obstacles[index].kind].label)));
+    this.obstacleLabels.forEach((label, index) => label.setText(i18n.t(KINDS[this.course[index].kind].label)));
     this.glyphs.forEach((glyph, index) => {
-      const text = KINDS[this.current.obstacles[index].kind].glyph;
+      const text = KINDS[this.course[index].kind].glyph;
       if (glyph && text) glyph.setText(text[i18n.lang]);
     });
     this.choices.forEach((choice) => choice?.refreshText());
@@ -239,20 +273,44 @@ export class JourneyScene extends Phaser.Scene {
   }
 
   private get charge(): number {
-    return Math.max(1, Math.floor(baseCharge(this.leg, Math.floor(this.age)) - this.wear));
+    return Math.max(0, Math.floor(this.rawCharge));
+  }
+
+  private get rawCharge(): number {
+    return baseCharge(this.leg, Math.floor(this.age)) - this.slips - this.pathCost;
+  }
+
+  /** This stretch of life follows a declined station. */
+  private get onB(): boolean {
+    return this.leg > 0 && this.path[this.leg - 1] === 'b';
+  }
+
+  private get speed(): number {
+    return this.current.speed * (this.onB ? B_SPEED : 1);
+  }
+
+  private has(update: number): boolean {
+    return this.installed.has(update);
+  }
+
+  private bugCount(type: Bug): number {
+    return this.bugs.filter((bug) => bug.type === type).length;
   }
 
   private held(action: Action, codes: string[]): boolean {
     return codes.some((code) => this.keys.has(code)) || [...this.touches.values()].includes(action);
   }
 
+  /** Illusions stop mattering with Clarity 3.0 (不惑); words stop mattering with Attuned Ear 5.0 (耳顺). */
   private passes(kind: KindId): boolean {
     const tag = KINDS[kind].tag;
-    return Boolean(tag && this.current.passes.includes(tag));
+    if (tag === 'illusion') return this.has(UPDATE.clear);
+    if (tag === 'words') return this.has(UPDATE.ear);
+    return false;
   }
 
   private underBranch(position: number): boolean {
-    return this.current.obstacles.some(({ kind, x }) => KINDS[kind].air && !this.passes(kind) && overlapsX(position, x, KINDS[kind].width));
+    return this.course.some(({ kind, x, mirage }) => KINDS[kind].air && !mirage && !this.passes(kind) && overlapsX(position, x, KINDS[kind].width));
   }
 
   private screenX(worldX: number): number {
@@ -277,30 +335,60 @@ export class JourneyScene extends Phaser.Scene {
     this.stumble = 0;
     this.notice = null;
     this.crouchLatched = false;
+    this.pendingJump = -1;
+  }
+
+  /** A new life: fresh hardware, no updates, no choices yet. */
+  private resetLife(): void {
+    this.slips = 0;
+    this.pathCost = 0;
+    this.likes = 0;
+    this.path = [];
+    this.installed.clear();
+    this.lateInstalls = [];
+  }
+
+  /** Taking a station installs its update, and any update skipped at an earlier station, late. */
+  private decide(station: number, choice: 'a' | 'b'): void {
+    this.path[station] = choice;
+    this.lateInstalls = [];
+    if (choice === 'b') return;
+    for (let i = 0; i <= station; i++) {
+      if (this.installed.has(i)) continue;
+      this.installed.add(i);
+      if (i < station) this.lateInstalls.push(i);
+    }
   }
 
   /** Begins a stretch of life; charge already spent carries forward unless life starts over from birth. */
-  private startLeg(leg: number, fresh = false): void {
+  private startLeg(leg: number): void {
     this.resetMotion();
     this.leg = leg;
     this.phase = 'road';
     this.distance = 0;
     this.elapsed = 0;
     this.gait = 0;
-    if (leg === 0 || fresh) this.wear = 0;
+    if (leg === 0) this.resetLife();
+    this.course = buildCourse(this.current, this.onB);
+    this.bugs = [];
+    this.restAlpha = 1;
     this.struck.clear();
+    this.cleared.clear();
     this.dissolving.clear();
     this.bloomed.clear();
     this.blossoms.clear();
     this.carried.clear();
     this.motes = [];
     sound.setMood(LEG_MOODS[leg] ?? 'study');
+    sound.setBright(this.onB);
     this.choices.forEach((choice) => choice?.hide());
     this.hideOverlay(this.outcome);
     this.hideOverlay(this.finale);
     this.tweens.killTweensOf(this.butterfly);
+    this.tweens.killTweensOf(this);
     this.butterfly.setVisible(false).setAlpha(0).setScale(1.25);
-    [this.ageLabel, this.ageCaption, this.chargeLabel, this.chargeTrack, this.chargeFill].forEach((item) => item.setAlpha(1));
+    [this.ageLabel, this.ageCaption, this.chargeLabel, this.chargeTrack, this.chargeFill, this.softwareLabel, this.likesLabel]
+      .forEach((item) => item.setAlpha(1));
     this.hint.setAlpha(0.82);
     this.buildLegLabels();
     this.refreshText();
@@ -382,9 +470,14 @@ export class JourneyScene extends Phaser.Scene {
     return this.time.now >= this.outcomeArmedAt;
   }
 
-  /** A press is remembered briefly, so a jump pressed just before landing still happens. */
+  /** A press is remembered briefly, so a jump pressed just before landing still happens; a lag bug delays it. */
   private requestJump(): void {
-    if (this.standing) this.jumpBuffer = JUMP.buffer;
+    if (!this.standing) return;
+    if (this.bugCount('lag') && !this.free) {
+      if (this.pendingJump < 0) this.pendingJump = INPUT_LAG;
+      return;
+    }
+    this.jumpBuffer = JUMP.buffer;
   }
 
   private tryJump(): void {
@@ -406,7 +499,7 @@ export class JourneyScene extends Phaser.Scene {
     }
     if (airborne || this.crouchLatched) return;
     this.jumpBuffer = 0;
-    this.body.velocity = JUMP.velocity;
+    this.body.velocity = JUMP.velocity * (1 - WEAK_JUMP * Math.min(2, this.bugCount('weak')));
     this.squash = 0;
     this.puff(PLAYER_X - 4, GROUND_Y, 'dust', 4);
     sound.jump();
@@ -417,15 +510,17 @@ export class JourneyScene extends Phaser.Scene {
   update(time: number, delta: number): void {
     const dt = Math.min(delta, 100) / 1000;
     if (this.phase === 'road') {
-      const before = `${Math.floor(this.age)}:${this.charge}`;
+      const snapshot = () => `${Math.floor(this.age)}:${this.charge}:${this.bugs.length}:${Math.floor(this.likes / 10)}`;
+      const before = snapshot();
       let remaining = dt;
       while (remaining > 0) {
         const step = Math.min(remaining, 1 / 120);
         this.advance(step);
         remaining -= step;
       }
-      if (`${Math.floor(this.age)}:${this.charge}` !== before) this.updateHud();
-      if (this.distance >= this.current.travel) this.arrive();
+      if (snapshot() !== before) this.updateHud();
+      if (this.rawCharge <= 0 && !this.free) this.endLife('spent');
+      else if (this.distance >= this.current.travel) this.arrive();
       else this.refreshHint();
     }
     this.stepMotes(dt);
@@ -442,6 +537,11 @@ export class JourneyScene extends Phaser.Scene {
       this.notice.time -= step;
       if (this.notice.time <= 0) this.notice = null;
     }
+    if (this.pendingJump >= 0) {
+      this.pendingJump -= step;
+      if (this.pendingJump < 0) this.jumpBuffer = JUMP.buffer;
+    }
+    this.stepBugs(step);
 
     const holding = this.held('jump', JUMP_CODES);
     const diving = this.free && this.held('duck', DUCK_CODES);
@@ -456,8 +556,14 @@ export class JourneyScene extends Phaser.Scene {
     this.glide = Phaser.Math.Linear(this.glide, gliding ? 1 : 0, Math.min(1, step * 8));
 
     if (this.elapsed < START_DELAY) return;
-    const next = Math.min(this.distance + this.current.speed * step, this.current.travel);
+    const leg = this.current;
+    const next = Math.min(this.distance + this.speed * step, leg.travel);
     const scroll = next - this.distance;
+    if (this.onB) {
+      // The path's own cost runs with time itself; no dodge reaches it. Its rewards run with time too.
+      this.pathCost += (scroll / leg.travel) * (leg.to - leg.from) * leg.bDrain;
+      this.likes += step * LIKES_PER_SECOND * this.leg;
+    }
     this.motes.forEach((mote) => { mote.x -= scroll; });
     this.gait += scroll * 0.05;
     this.crouchLatched = !this.free && this.underBranch(next) && (this.crouchLatched || this.held('duck', DUCK_CODES));
@@ -476,14 +582,33 @@ export class JourneyScene extends Phaser.Scene {
 
   private meetObstacles(next: number): void {
     const height = this.ducking ? BODY.duck : BODY.stand;
-    this.current.obstacles.forEach(({ kind, x }, index) => {
-      const k = KINDS[kind];
-      if (!overlapsX(next, x, k.width)) return;
-      if (this.passes(kind)) {
+    this.course.forEach((run, index) => {
+      const k = KINDS[run.kind];
+      if (run.flips && run.kind === 'trend' && next >= flipPoint(run, this.speed, T_APEX)) {
+        run.kind = 'trendAir';
+        this.puff(this.screenX(run.x + k.width / 2), GROUND_Y - k.top / 2, 'mist', 5);
+        this.showNotice('hintTrend');
+        return;
+      }
+      if (!this.cleared.has(index) && next > run.x + k.width + BODY.halfWidth) {
+        this.cleared.add(index);
+        if (this.onB && !this.struck.has(index) && !run.mirage) this.likes += LIKES_PER_CLEAR * this.leg;
+      }
+      if (!overlapsX(next, run.x, k.width)) return;
+      if (run.mirage) {
+        // Only passing through shows it was never there.
         if (this.dissolving.has(index)) return;
         this.dissolving.set(index, 0);
-        const cx = this.screenX(x + k.width / 2);
-        const cy = k.air ? airCentre(kind, GROUND_Y, x, this.time.now) : GROUND_Y - k.top / 2;
+        this.puff(this.screenX(run.x + k.width / 2), k.air ? airCentre(run.kind, GROUND_Y, run.x, this.time.now) : GROUND_Y - k.top / 2, 'mist', 7);
+        this.showNotice('hintMirage');
+        sound.dissolve();
+        return;
+      }
+      if (this.passes(run.kind)) {
+        if (this.dissolving.has(index)) return;
+        this.dissolving.set(index, 0);
+        const cx = this.screenX(run.x + k.width / 2);
+        const cy = k.air ? airCentre(run.kind, GROUND_Y, run.x, this.time.now) : GROUND_Y - k.top / 2;
         if (k.tag === 'words') {
           this.puff(cx, cy, 'note', 4);
           this.showNotice('hintWords');
@@ -496,19 +621,46 @@ export class JourneyScene extends Phaser.Scene {
         return;
       }
       if (this.struck.has(index) || !(this.body.lift < k.top && this.body.lift + height > k.bottom)) return;
-      // Time never stops for a stumble; it only costs a little extra charge.
       this.struck.add(index);
-      this.wear += this.current.stumbleCost;
-      this.stumble = STUMBLE_TIME;
-      this.showNotice('hintStumble');
-      this.puff(PLAYER_X + 14, GROUND_Y - this.body.lift - 50, 'splash', 6);
-      sound.stumble();
+      this.strike(run);
     });
+  }
+
+  /**
+   * Time never stops for a stumble. It costs hardware (charge) and leaves a software bug.
+   * Whatever a stumble costs beyond the stations' price, and everything the path's own obstacles cost, is booked to the path.
+   */
+  private strike(run: Run): void {
+    const leg = this.current;
+    const price = leg.stumbleCost * (this.has(UPDATE.will) ? 0.5 : 1);
+    const stationPrice = this.leg > 0 ? leg.stumbleCost * 0.5 : leg.stumbleCost;
+    if (run.path) {
+      this.pathCost += price;
+    } else {
+      this.slips += Math.min(price, stationPrice);
+      this.pathCost += Math.max(0, price - stationPrice);
+    }
+    this.stumble = STUMBLE_TIME;
+    this.showNotice(run.kind === 'crisis' ? 'hintWall' : run.kind === 'tide' ? 'hintTide' : 'hintStumble');
+    this.puff(PLAYER_X + 14, GROUND_Y - this.body.lift - 50, 'splash', 6);
+    sound.stumble();
+    if (this.leg === 0) return;
+    if (this.bugs.length >= BUG_TIME.max) this.bugs.shift();
+    this.bugs.push({ type: bugOf(run.kind), time: this.onB ? BUG_TIME.unpatched : BUG_TIME.patched });
+    sound.glitch();
+  }
+
+  private stepBugs(step: number): void {
+    if (!this.bugs.length) return;
+    const before = this.bugs.length;
+    this.bugs.forEach((bug) => { bug.time -= step; });
+    this.bugs = this.bugs.filter((bug) => bug.time > 0);
+    if (this.bugs.length < before && !this.onB && !this.notice) this.showNotice('hintPatched');
   }
 
   /** At seventy nothing obstructs: old burdens bloom when passed, and floating buds open at a touch. */
   private touchFreeWorld(next: number): void {
-    this.current.obstacles.forEach(({ kind, x }, index) => {
+    this.course.forEach(({ kind, x }, index) => {
       const k = KINDS[kind];
       if (this.bloomed.has(index) || !overlapsX(next, x, k.width)) return;
       this.bloomed.set(index, 0);
@@ -571,8 +723,13 @@ export class JourneyScene extends Phaser.Scene {
     this.resetMotion();
     this.hint.setAlpha(0);
     this.touchControls.forEach((label) => label.setVisible(false));
+    sound.setBright(false);
     if (this.free) {
-      this.beginFinale();
+      this.endLife('butterfly');
+      return;
+    }
+    if (this.leg === LEGS.length - 2 && !this.has(UPDATE.ear)) {
+      this.endLife('seventy');
       return;
     }
     sound.station();
@@ -588,6 +745,7 @@ export class JourneyScene extends Phaser.Scene {
 
   private showOutcome(station: number, mode: OutcomeMode): void {
     if (station !== this.leg) return;
+    if (mode !== 'arrival') this.decide(station, mode);
     this.phase = 'outcome';
     this.outcomeMode = mode;
     this.choices[station]?.hide();
@@ -616,36 +774,55 @@ export class JourneyScene extends Phaser.Scene {
       t.title.setText(i18n.t(path.title));
       t.verse.setText('');
       t.message.setText(i18n.t(path.outcome));
-      t.detail.setText(mode === 'a' ? i18n.t(station.update) : '');
-      this.continueButton.setText(i18n.t(mode === 'a' ? 'stationContinue' : 'stationRetry'));
+      let detail = i18n.t(mode === 'a' ? station.update : 'pathNoUpdate');
+      if (mode === 'a' && this.lateInstalls.length) {
+        const list = this.lateInstalls.map((i) => i18n.t(`u${i}` as Key)).join(' · ');
+        detail += `\n${i18n.t('lateInstall').replace('{list}', list)}`;
+      }
+      t.detail.setText(detail);
+      this.continueButton.setText(i18n.t('stationContinue'));
     }
     this.restartButton.setText(i18n.t('restart'));
     this.titleButton.setText(i18n.t('toTitle'));
   }
 
-  /** The Analects path walks on to the next station; the other path returns calmly to the same crossroads. */
+  /** Either choice walks on; the road ahead is what differs. */
   private outcomeContinue(): void {
     if (this.time.now < this.outcomeArmedAt) return;
-    if (this.outcomeMode === 'b') {
-      this.hideOverlay(this.outcome);
-      this.phase = 'choice';
-      this.choices[this.leg]?.show();
-      return;
-    }
     if (this.leg + 1 < LEGS.length) this.startLeg(this.leg + 1);
   }
 
-  private beginFinale(): void {
+  private endLife(ending: Ending): void {
+    this.resetMotion();
     this.phase = 'finale';
+    this.ending = ending;
+    this.hint.setAlpha(0);
+    this.touchControls.forEach((label) => label.setVisible(false));
+    this.tweens.add({
+      targets: [this.ageLabel, this.ageCaption, this.chargeLabel, this.chargeTrack, this.chargeFill, this.bloomCount, this.softwareLabel, this.likesLabel],
+      alpha: 0,
+      duration: 1200,
+    });
+    if (ending === 'butterfly') {
+      this.beginFinale();
+      return;
+    }
+    sound.setBright(false);
+    sound.setMood('silent');
+    if (ending === 'spent') {
+      sound.fade();
+      this.tweens.add({ targets: this, restAlpha: 0.25, duration: 2600, ease: 'Sine.easeInOut' });
+    } else {
+      sound.station();
+    }
+    this.time.delayedCall(2600, () => this.showFinale());
+  }
+
+  private beginFinale(): void {
     sound.transcend();
     const y = GROUND_Y - this.body.lift - 80;
     this.butterfly.setVisible(true).setAlpha(1).setPosition(PLAYER_X, y);
     this.puff(PLAYER_X, y, 'petal', 24);
-    this.tweens.add({
-      targets: [this.ageLabel, this.ageCaption, this.chargeLabel, this.chargeTrack, this.chargeFill, this.bloomCount],
-      alpha: 0,
-      duration: 1200,
-    });
     this.tweens.add({
       targets: this.butterfly,
       x: W * 0.72,
@@ -653,21 +830,42 @@ export class JourneyScene extends Phaser.Scene {
       scale: 0.55,
       duration: 4200,
       ease: 'Sine.easeInOut',
-      onComplete: () => {
-        this.refreshFinale();
-        this.outcomeArmedAt = this.time.now + OUTCOME_ARM_DELAY;
-        this.finale.setVisible(true).setAlpha(0);
-        this.tweens.add({ targets: this.finale, alpha: 1, duration: 1800, ease: 'Sine.easeOut' });
-      },
+      onComplete: () => this.showFinale(),
     });
+  }
+
+  private showFinale(): void {
+    this.refreshFinale();
+    this.outcomeArmedAt = this.time.now + OUTCOME_ARM_DELAY;
+    this.finale.setVisible(true).setAlpha(0);
+    this.tweens.add({ targets: this.finale, alpha: 1, duration: 1800, ease: 'Sine.easeOut' });
   }
 
   private refreshFinale(): void {
     if (!this.finaleText) return;
     const t = this.finaleText;
-    t.title.setText(i18n.t('finaleTitle'));
-    t.verse.setText(i18n.t('finaleVerse'));
-    t.charge.setText(i18n.t('finaleCharge').replace('{percent}', String(this.charge)));
+    const age = Math.floor(this.age);
+    const charge = this.charge;
+    if (this.ending === 'butterfly') {
+      t.title.setText(i18n.t('finaleTitle'));
+      t.verse.setText(`${i18n.t('finaleVerse')}\n${i18n.t('finaleCharge').replace('{percent}', String(charge))}`);
+    } else if (this.ending === 'seventy') {
+      t.title.setText(i18n.t('endSeventyTitle'));
+      t.verse.setText(i18n.t('endSeventyVerse'));
+    } else {
+      t.title.setText(i18n.t('endSpentTitle').replace('{age}', String(age)));
+      t.verse.setText(i18n.t('endSpentVerse'));
+    }
+    const ledger = [
+      i18n.t('ledgerTitle'),
+      i18n.t('ledgerLine')
+        .replace('{time}', String(Math.round(100 - baseCharge(this.leg, age))))
+        .replace('{slips}', String(Math.round(this.slips)))
+        .replace('{path}', String(Math.round(this.pathCost))),
+      i18n.t('ledgerLeft').replace('{left}', String(charge)).replace('{v}', String(this.installed.size)),
+    ];
+    if (this.likes > 0) ledger.push(i18n.t('ledgerLikes').replace('{likes}', Math.floor(this.likes).toLocaleString()));
+    t.charge.setText(ledger.join('\n'));
     t.credit.setText(i18n.t('credit'));
     t.restart.setText(i18n.t('restart'));
     t.back.setText(i18n.t('toTitle'));
@@ -680,10 +878,17 @@ export class JourneyScene extends Phaser.Scene {
     const age = Math.floor(this.age);
     const charge = this.charge;
     this.ageLabel.setText(i18n.t('hudAge').replace('{age}', String(age)));
-    const stage: Key = this.leg > 0 ? this.current.stage : age < CHILD_AGE ? 'stBaby' : age < 10 ? 'stChild' : 'stTeen';
+    const stage: Key = this.leg === 0
+      ? age < CHILD_AGE ? 'stBaby' : age < 10 ? 'stChild' : 'stTeen'
+      : this.onB ? STATIONS[this.leg - 1].b?.title ?? this.current.stage : this.current.stage;
     this.ageCaption.setText(i18n.t(stage));
     this.chargeLabel.setText(i18n.t('hudCharge').replace('{percent}', String(charge)));
     this.chargeFill.width = 110 * charge / 100;
+    const bugs = this.bugs.length;
+    let software = i18n.t('hudSoftware').replace('{v}', String(this.installed.size));
+    if (bugs) software += `  ${i18n.t('hudBugs').replace('{n}', String(bugs))}`;
+    this.softwareLabel.setVisible(this.leg > 0).setText(software).setColor(bugs ? SEAL : INK_SOFT);
+    this.likesLabel.setVisible(this.likes > 0).setText(`♥ ${Math.floor(this.likes).toLocaleString()}`);
     this.bloomCount.setVisible(this.free).setText(`❀ ${this.bloomed.size + this.blossoms.size}`);
   }
 
@@ -699,11 +904,11 @@ export class JourneyScene extends Phaser.Scene {
     if (this.notice) return this.notice.key;
     const leg = this.current;
     if (this.free) return this.morph > 0 ? 'hintMorph' : leg.idle;
-    if (this.leg > 0) return leg.idle;
+    if (this.leg > 0) return this.onB ? `b${this.leg}Idle` as Key : leg.idle;
     if (!this.standing) {
       return leg.dreams.some(({ x }) => Math.abs(x - this.distance) < CARRY_SPAN) ? 'hintCarried' : 'hintTime';
     }
-    const next = leg.obstacles.find(({ kind, x }) => x + KINDS[kind].width + BODY.halfWidth > this.distance);
+    const next = this.course.find(({ kind, x }) => x + KINDS[kind].width + BODY.halfWidth > this.distance);
     if (next && next.x - this.distance <= 470) return KINDS[next.kind].air ? 'hintDuck' : 'hintJump';
     return this.touchMode ? 'hintControlsTouch' : 'hintControls';
   }
@@ -725,6 +930,7 @@ export class JourneyScene extends Phaser.Scene {
     this.drawObstacles(time);
     if (this.free) this.drawBlossoms(time);
     this.drawAvatar();
+    this.drawFog();
     this.drawMotes();
   }
 
@@ -808,12 +1014,12 @@ export class JourneyScene extends Phaser.Scene {
 
   /** Knowing the mandate: a red seal on the road marks the moment each obstacle asks for. */
   private drawForesight(): void {
-    if (!this.current.foresight || this.phase !== 'road') return;
+    if (!this.has(UPDATE.mandate) || this.free || this.phase !== 'road') return;
     const g = this.scenery;
-    this.current.obstacles.forEach(({ kind, x }) => {
-      if (this.passes(kind)) return;
+    this.course.forEach(({ kind, x, mirage }) => {
+      if (mirage || this.passes(kind)) return;
       const k = KINDS[kind];
-      const mark = k.air ? x - 34 - BODY.halfWidth : x + k.width / 2 - this.current.speed * T_APEX;
+      const mark = k.air ? x - 34 - BODY.halfWidth : x + k.width / 2 - this.speed * T_APEX;
       const sx = this.screenX(mark);
       if (sx < PLAYER_X - 30 || sx > W + 20) return;
       const a = sx < PLAYER_X ? Math.max(0, (sx - PLAYER_X + 30) / 30) * 0.85 : 0.85;
@@ -832,11 +1038,14 @@ export class JourneyScene extends Phaser.Scene {
 
   private drawObstacles(time: number): void {
     const g = this.scenery;
-    const leg = this.current;
-    const visible = this.standing && this.phase === 'road';
-    leg.obstacles.forEach(({ kind, x }, index) => {
+    const visible = this.standing && (this.phase === 'road' || (this.phase === 'finale' && this.ending !== 'butterfly'));
+    const shake = this.free ? 0 : this.bugCount('jitter') * 4;
+    this.course.forEach(({ kind, x, mirage }, index) => {
       const k = KINDS[kind];
-      const sx = this.screenX(x);
+      const jx = shake ? Math.sin(time * 0.05 + index * 3) * shake : 0;
+      const jy = shake ? Math.cos(time * 0.043 + index * 5) * shake * 0.6 : 0;
+      const sx = this.screenX(x) + jx;
+      const ground = GROUND_Y + jy;
       const label = this.obstacleLabels[index];
       const glyph = this.glyphs[index];
       const onScreen = visible && sx > -k.width - 80 && sx < W + 80;
@@ -848,6 +1057,10 @@ export class JourneyScene extends Phaser.Scene {
           const cy = k.air ? airCentre(kind, GROUND_Y, x, time) : GROUND_Y - k.top / 2;
           drawBlossom(g, sx + k.width / 2, cy, 15, Math.min(1, bloom * 3), Math.min(1, bloom * 2.5));
         }
+      } else if (mirage) {
+        // A mirage looks exactly real until it is passed through.
+        const fade = this.dissolving.get(index);
+        alpha = fade === undefined ? 1 : Math.max(0, 1 - fade / 0.5);
       } else if (this.passes(kind)) {
         const fade = this.dissolving.get(index);
         const base = k.tag === 'words' ? 0.7 : 0.4 + Math.sin(time * 0.006 + index) * 0.08;
@@ -855,19 +1068,35 @@ export class JourneyScene extends Phaser.Scene {
       }
       const struck = this.struck.has(index);
       if (struck) alpha *= 0.55;
-      if (onScreen && alpha > 0.01) drawIcon(g, kind, sx, GROUND_Y, alpha, time, x);
+      if (onScreen && alpha > 0.01) drawIcon(g, kind, sx, ground, alpha, time, x);
 
       label.setVisible(onScreen && alpha > 0.05);
       if (label.visible) {
-        label.setPosition(sx + k.width / 2, GROUND_Y - k.top - (k.air ? 26 : 22)).setAlpha(Math.min(0.85, alpha + (this.free ? 0.1 : 0)));
+        label.setPosition(sx + k.width / 2, ground - k.top - (k.air ? 26 : 22)).setAlpha(Math.min(0.85, alpha + (this.free ? 0.1 : 0)));
       }
       if (glyph) {
         glyph.setVisible(onScreen && alpha > 0.05);
         if (glyph.visible) {
-          glyph.setPosition(sx + k.width / 2 + glyphOffset(kind), airCentre(kind, GROUND_Y, x, time) - 1).setAlpha(alpha);
+          glyph.setPosition(sx + k.width / 2 + glyphOffset(kind), airCentre(kind, ground, x, time) - 1).setAlpha(alpha);
         }
       }
     });
+  }
+
+  /** A fog bug: the road ahead goes pale, so obstacles appear later than they should. */
+  private drawFog(): void {
+    const g = this.fog;
+    g.clear();
+    const n = this.bugCount('fog');
+    if (!n || this.free || this.phase !== 'road') return;
+    const strength = Math.min(0.88, 0.5 + 0.2 * (n - 1));
+    const start = PLAYER_X + 200;
+    const bands = 8;
+    const step = (W - start) / bands;
+    for (let i = 0; i < bands; i++) {
+      g.fillStyle(PAPER_COLOR, strength * Math.min(1, (i + 1) / 3));
+      g.fillRect(start + i * step, GROUND_Y - 220, step + 1, 250);
+    }
   }
 
   private drawBlossoms(time: number): void {
@@ -894,11 +1123,11 @@ export class JourneyScene extends Phaser.Scene {
   private drawAvatar(): void {
     const g = this.avatar;
     g.clear();
-    const road = this.phase === 'road';
+    const road = this.phase === 'road' || (this.phase === 'finale' && this.ending !== 'butterfly');
     g.setVisible(road);
     if (!road) return;
-    const moving = this.elapsed >= START_DELAY;
-    g.setAlpha(this.stumble > 0 ? 0.45 + 0.45 * Math.abs(Math.cos(this.stumble * 22)) : 1);
+    const moving = this.elapsed >= START_DELAY && this.phase === 'road';
+    g.setAlpha((this.stumble > 0 ? 0.45 + 0.45 * Math.abs(Math.cos(this.stumble * 22)) : 1) * this.restAlpha);
 
     if (!this.standing) {
       this.drawInfancy(moving);

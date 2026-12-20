@@ -361,6 +361,103 @@ export function drawIcon(g: G, id: KindId, x: number, ground: number, a: number,
       g.strokePath();
       break;
     }
+    case 'trend':
+    case 'trendAir': {
+      const top0 = id === 'trend' ? y0 : cy - 20;
+      if (id === 'trend') {
+        g.fillStyle(CARD, a);
+        g.fillRoundedRect(x, y0, w, top, 6);
+        g.lineStyle(1.5, SOFT, a * 0.8);
+        g.strokeRoundedRect(x, y0, w, top, 6);
+      } else {
+        bubble(g, x, cy - 21, w, 42, a);
+      }
+      const left = cx - 16;
+      g.lineStyle(3, SEAL, a * 0.9);
+      g.beginPath();
+      g.moveTo(left, top0 + 32);
+      g.lineTo(left + 10, top0 + 20);
+      g.lineTo(left + 18, top0 + 26);
+      g.lineTo(left + 30, top0 + 10);
+      g.strokePath();
+      g.fillStyle(SEAL, a * 0.9);
+      g.fillTriangle(left + 33, top0 + 6, left + 24, top0 + 9, left + 32, top0 + 16);
+      break;
+    }
+    case 'crisis': {
+      for (let row = 0; row * 15 < top; row++) {
+        const by = ground - (row + 1) * 15;
+        const offset = row % 2 ? 0 : w / 4;
+        g.fillStyle(row % 3 ? SOFT : INK, a * (0.55 + 0.1 * (row % 3)));
+        g.fillRect(x, by, w, 14);
+        g.lineStyle(1, PAPER, a * 0.6);
+        g.lineBetween(x + offset + w / 4, by, x + offset + w / 4, by + 14);
+        if (offset + w * 0.75 < w) g.lineBetween(x + offset + w * 0.75, by, x + offset + w * 0.75, by + 14);
+      }
+      g.lineStyle(2.5, SEAL, a * 0.8);
+      g.beginPath();
+      g.moveTo(cx + 4, y0 + 6);
+      g.lineTo(cx - 6, y0 + 40);
+      g.lineTo(cx + 6, y0 + 70);
+      g.lineTo(cx - 3, y0 + 104);
+      g.strokePath();
+      break;
+    }
+    case 'restart': {
+      g.fillStyle(CARD, a);
+      g.fillRoundedRect(x, y0, w, top, 6);
+      g.lineStyle(1.5, SOFT, a * 0.8);
+      g.strokeRoundedRect(x, y0, w, top, 6);
+      const ry = ground - top / 2;
+      g.lineStyle(3, INK, a * 0.85);
+      g.beginPath();
+      g.arc(cx, ry, 11, Phaser.Math.DegToRad(-60), Phaser.Math.DegToRad(250));
+      g.strokePath();
+      g.fillStyle(INK, a * 0.85);
+      g.fillTriangle(cx + 4, ry - 16, cx + 12, ry - 6, cx + 1, ry - 4);
+      break;
+    }
+    case 'tide': {
+      for (let i = 0; i < 3; i++) {
+        g.fillStyle(i === 0 ? SOFT : INK, a * (0.22 + i * 0.12));
+        g.beginPath();
+        g.moveTo(x, ground);
+        for (let px = 0; px <= w; px += 10) {
+          const crest = Math.sin(px * 0.045 + t * 0.004 + i * 1.3) * 5 + Math.sin(px * 0.11 - t * 0.006) * 2;
+          g.lineTo(x + px, ground - top + i * 7 + crest);
+        }
+        g.lineTo(x + w, ground);
+        g.closePath();
+        g.fillPath();
+      }
+      g.fillStyle(WHITE, a * 0.7);
+      for (let px = 18; px < w; px += 46) g.fillCircle(x + px, ground - top + 2 + Math.sin(px + t * 0.005) * 3, 3);
+      break;
+    }
+    case 'antiaging': {
+      g.fillStyle(WHITE, a * 0.9);
+      g.fillRoundedRect(x + 9, y0 + 14, w - 18, top - 14, 5);
+      g.lineStyle(1.5, SOFT, a * 0.8);
+      g.strokeRoundedRect(x + 9, y0 + 14, w - 18, top - 14, 5);
+      g.fillStyle(SEAL, a * 0.6);
+      g.fillRect(x + 9, ground - 14, w - 18, 10);
+      g.fillStyle(INK, a * 0.85);
+      g.fillRect(cx - 5, y0 + 4, 10, 10);
+      g.fillCircle(cx, y0 + 3, 6);
+      star(g, x + w - 4, y0 + 6, 7, SEAL, a * 0.85);
+      break;
+    }
+    case 'filter': {
+      bubble(g, x, cy - 21, w, 42, a);
+      g.lineStyle(1.5, INK, a * 0.75);
+      g.strokeEllipse(cx - 6, cy, 22, 28);
+      g.lineBetween(cx - 11, cy - 3, cx - 8, cy - 3);
+      g.lineBetween(cx - 4, cy - 3, cx - 1, cy - 3);
+      g.lineBetween(cx - 9, cy + 7, cx - 3, cy + 7);
+      star(g, cx + 16, cy - 8, 7, SEAL, a * 0.9);
+      star(g, cx + 22, cy + 7, 4.5, SEAL, a * 0.7);
+      break;
+    }
   }
 }
 

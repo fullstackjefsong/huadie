@@ -56,6 +56,7 @@ class SoundEngine {
   private readonly strings = new Map<string, AudioBuffer>();
   private noise!: AudioBuffer;
   private mood: Mood = 'silent';
+  private bright = false;
   private nextPhrase = 0;
   private lastDegree = 5;
   private airNote = 0;
@@ -298,11 +299,26 @@ class SoundEngine {
     if (this.ctx) this.nextPhrase = this.ctx.currentTime + (mood === 'choice' ? 2.5 : 1.2);
   }
 
+  /** The other path sounds brighter and busier: higher, quicker phrases with more shimmer. */
+  setBright(bright: boolean): void {
+    this.bright = bright;
+  }
+
   private schedule(): void {
     if (!this.ready || this.mood === 'silent') return;
     const now = this.ctx!.currentTime;
     if (this.nextPhrase - now > LOOKAHEAD) return;
-    this.nextPhrase = this.phrase(MOODS[this.mood], Math.max(this.nextPhrase, now + 0.05));
+    const base = MOODS[this.mood];
+    const spec: MoodSpec = this.bright && this.mood !== 'choice'
+      ? {
+        ...base,
+        low: base.low + 2,
+        gap: [base.gap[0] * 0.8, base.gap[1] * 0.8],
+        rest: [base.rest[0] * 0.7, base.rest[1] * 0.7],
+        harmonics: Math.min(1, base.harmonics + 0.2),
+      }
+      : base;
+    this.nextPhrase = this.phrase(spec, Math.max(this.nextPhrase, now + 0.05));
   }
 
   /** Schedules one phrase starting at `at` and returns when the next should begin. */
@@ -373,6 +389,22 @@ class SoundEngine {
     if (t === null) return;
     this.breath(t, 0.09, 0.12, 380, 260, 4);
     this.pluck(degreeHz(1), t + 0.02, 0.3, this.sfx, { slide: -2, bright: 0.25, length: 1.2 });
+  }
+
+  /** A software fault: a dry, buzzing string. */
+  glitch(): void {
+    const t = this.now();
+    if (t === null) return;
+    this.breath(t + 0.05, 0.05, 0.07, 2600, 2400, 9);
+    this.breath(t + 0.12, 0.04, 0.05, 1700, 1600, 9);
+  }
+
+  /** The charge runs out: a low open string, left to ring into silence. */
+  fade(): void {
+    const t = this.now();
+    if (t === null) return;
+    this.pluck(degreeHz(0), t, 0.35, this.sfx, { slide: -1, vibrato: true, bright: 0.2 });
+    this.harmonic(degreeHz(5), t + 1.6, 0.06, this.sfx, 3.6);
   }
 
   dissolve(): void {
