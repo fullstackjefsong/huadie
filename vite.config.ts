@@ -2,7 +2,16 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 
-const PUBLIC_PRECACHE = ['./', './index.html', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
+const PUBLIC_PRECACHE = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png',
+  './brand/songlabs-400.png',
+  './brand/songlabs-128.png',
+];
 
 // Emits sw.js with the hashed build output baked into its precache list, so the game works offline after the first visit.
 function serviceWorker(): Plugin {

@@ -3,7 +3,7 @@ import { PrologueScene } from './scenes/PrologueScene';
 import { TitleScene } from './scenes/TitleScene';
 import { H, PAPER, W } from './theme';
 
-new Phaser.Game({
+const game = new Phaser.Game({
   type: Phaser.AUTO,
   parent: 'game',
   width: W,
@@ -13,6 +13,10 @@ new Phaser.Game({
   render: { antialias: true },
   scene: [TitleScene, PrologueScene],
 });
+
+if (import.meta.env.DEV) {
+  (window as unknown as { game: Phaser.Game }).game = game;
+}
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {

@@ -50,13 +50,21 @@ function paintPaper(ctx: CanvasRenderingContext2D, rand: () => number): void {
   ctx.fillRect(0, 0, W, H);
 }
 
-function paintMountains(ctx: CanvasRenderingContext2D, rand: () => number): void {
+export const MOUNTAIN_LAYERS = 3;
+export const MOUNTAIN_BLEED = 120;
+
+function paintMountainLayers(rand: () => number): HTMLCanvasElement[] {
   const layers = [
     { base: 0.5, amp: 0.16, alpha: 0.1, mist: 0.22 },
     { base: 0.6, amp: 0.12, alpha: 0.16, mist: 0.18 },
     { base: 0.72, amp: 0.08, alpha: 0.26, mist: 0.14 },
   ];
-  for (const layer of layers) {
+  const w = W + MOUNTAIN_BLEED * 2;
+  return layers.map((layer) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d')!;
     const f = ridge(rand, 5);
     const top = H * (layer.base - layer.amp);
     const grad = ctx.createLinearGradient(0, top, 0, H * (layer.base + layer.mist));
@@ -65,26 +73,65 @@ function paintMountains(ctx: CanvasRenderingContext2D, rand: () => number): void
     ctx.fillStyle = grad;
     ctx.beginPath();
     ctx.moveTo(0, H);
-    for (let x = 0; x <= W; x += 4) {
+    for (let x = 0; x <= w; x += 4) {
       ctx.lineTo(x, H * layer.base - f(x) * H * layer.amp);
     }
-    ctx.lineTo(W, H);
+    ctx.lineTo(w, H);
     ctx.closePath();
     ctx.fill();
+    return canvas;
+  });
+}
+
+function paintMist(ctx: CanvasRenderingContext2D, size: number): void {
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(246,242,233,0.85)');
+  g.addColorStop(0.55, 'rgba(246,242,233,0.35)');
+  g.addColorStop(1, 'rgba(246,242,233,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+}
+
+// Many faint overlapping dabs give the bloom a ragged, absorbed-into-paper edge instead of a clean circle.
+function paintInkBloom(ctx: CanvasRenderingContext2D, size: number, rand: () => number): void {
+  const c = size / 2;
+  for (let i = 0; i < 420; i++) {
+    const a = rand() * Math.PI * 2;
+    const d = Math.pow(rand(), 1.6) * c * 0.62;
+    const r = c * (0.08 + rand() * 0.22);
+    const x = c + Math.cos(a) * d;
+    const y = c + Math.sin(a) * d;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(28,26,23,0.05)');
+    g.addColorStop(1, 'rgba(28,26,23,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
   }
 }
 
-/** Generates the shared rice-paper and distant-mountain textures once per game. */
+/** Generates the shared ink textures once per game. */
 export function ensureInkTextures(scene: Phaser.Scene): void {
   if (scene.textures.exists('paper')) return;
   const rand = mulberry32(15);
 
   const paper = scene.textures.createCanvas('paper', W, H);
   const mountains = scene.textures.createCanvas('mountains', W, H);
-  if (!paper || !mountains) throw new Error('Canvas textures unavailable');
+  const mist = scene.textures.createCanvas('mist', 256, 256);
+  const bloom = scene.textures.createCanvas('inkbloom', 512, 512);
+  if (!paper || !mountains || !mist || !bloom) throw new Error('Canvas textures unavailable');
 
   paintPaper(paper.getContext(), rand);
   paper.refresh();
-  paintMountains(mountains.getContext(), rand);
+
+  const layers = paintMountainLayers(rand);
+  layers.forEach((canvas, i) => {
+    scene.textures.addCanvas(`mountain${i}`, canvas);
+    mountains.getContext().drawImage(canvas, -MOUNTAIN_BLEED, 0);
+  });
   mountains.refresh();
+
+  paintMist(mist.getContext(), 256);
+  mist.refresh();
+  paintInkBloom(bloom.getContext(), 512, rand);
+  bloom.refresh();
 }

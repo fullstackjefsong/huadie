@@ -32,6 +32,7 @@ let current: Lang = detect();
 
 function applyDocumentLang(lang: Lang): void {
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  document.title = dict[lang].docTitle;
 }
 applyDocumentLang(current);
 
