@@ -159,6 +159,7 @@
   "stationContinue": "Enter  Walk on",
   "pathNoUpdate": "No software update installed · Highlights on",
   "lateInstall": "Installed late: {list}",
+  "latePatched": "Lingering bugs repaired: {n}",
   "u0": "Will 1.0",
   "u1": "Standing 2.0",
   "u2": "Clarity 3.0",

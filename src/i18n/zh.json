@@ -159,6 +159,7 @@
   "stationContinue": "Enter　继续前行",
   "pathNoUpdate": "未安装软件更新 · 高光模式开启",
   "lateInstall": "迟装：{list}",
+  "latePatched": "积存故障已修复：{n}",
   "u0": "志 1.0",
   "u1": "立 2.0",
   "u2": "不惑 3.0",

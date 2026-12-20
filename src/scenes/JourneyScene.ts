@@ -61,6 +61,8 @@ export class JourneyScene extends Phaser.Scene {
   private path: ('a' | 'b')[] = [];
   private readonly installed = new Set<number>();
   private lateInstalls: number[] = [];
+  /** Lingering faults from the other path that self-repair cleared when a station was finally taken. */
+  private latePatched = 0;
   private bugs: { type: Bug; time: number }[] = [];
   private pendingJump = -1;
   private course: Run[] = [];
@@ -346,13 +348,17 @@ export class JourneyScene extends Phaser.Scene {
     this.path = [];
     this.installed.clear();
     this.lateInstalls = [];
+    this.latePatched = 0;
+    this.bugs = [];
   }
 
   /** Taking a station installs its update, and any update skipped at an earlier station, late. */
   private decide(station: number, choice: 'a' | 'b'): void {
     this.path[station] = choice;
     this.lateInstalls = [];
+    this.latePatched = 0;
     if (choice === 'b') return;
+    this.latePatched = this.bugs.filter((bug) => bug.time === Infinity).length;
     for (let i = 0; i <= station; i++) {
       if (this.installed.has(i)) continue;
       this.installed.add(i);
@@ -370,7 +376,8 @@ export class JourneyScene extends Phaser.Scene {
     this.gait = 0;
     if (leg === 0) this.resetLife();
     this.course = buildCourse(this.current, this.onB);
-    this.bugs = [];
+    // Unpatched faults follow the traveler down the other path; anywhere else they are cleared.
+    this.bugs = leg > 0 && this.onB ? this.bugs.filter((bug) => bug.time === Infinity) : [];
     this.restAlpha = 1;
     this.struck.clear();
     this.cleared.clear();
@@ -646,7 +653,7 @@ export class JourneyScene extends Phaser.Scene {
     sound.stumble();
     if (this.leg === 0) return;
     if (this.bugs.length >= BUG_TIME.max) this.bugs.shift();
-    this.bugs.push({ type: bugOf(run.kind), time: this.onB ? BUG_TIME.unpatched : BUG_TIME.patched });
+    this.bugs.push({ type: bugOf(run.kind), time: this.onB ? Infinity : BUG_TIME.patched });
     sound.glitch();
   }
 
@@ -779,6 +786,7 @@ export class JourneyScene extends Phaser.Scene {
         const list = this.lateInstalls.map((i) => i18n.t(`u${i}` as Key)).join(' · ');
         detail += `\n${i18n.t('lateInstall').replace('{list}', list)}`;
       }
+      if (mode === 'a' && this.latePatched) detail += `\n${i18n.t('latePatched').replace('{n}', String(this.latePatched))}`;
       t.detail.setText(detail);
       this.continueButton.setText(i18n.t('stationContinue'));
     }
@@ -1089,7 +1097,8 @@ export class JourneyScene extends Phaser.Scene {
     g.clear();
     const n = this.bugCount('fog');
     if (!n || this.free || this.phase !== 'road') return;
-    const strength = Math.min(0.88, 0.5 + 0.2 * (n - 1));
+    // Faults on the other path never clear, so even stacked fog leaves the road faintly readable.
+    const strength = Math.min(0.78, 0.5 + 0.2 * (n - 1));
     const start = PLAYER_X + 200;
     const bands = 8;
     const step = (W - start) / bands;

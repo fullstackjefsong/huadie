@@ -66,7 +66,10 @@ export const KINDS = {
 
 export type KindId = keyof typeof KINDS;
 
-/** A stumble also leaves a software fault; on the stations' path updates patch it quickly. */
+/**
+ * A stumble also leaves a software fault. On the stations' path, self-repair patches it within seconds;
+ * on the other path nothing patches it, so faults persist across legs and stack until a station is taken.
+ */
 export type Bug = 'lag' | 'fog' | 'jitter' | 'weak';
 const BUGS: Partial<Record<KindId, Bug>> = {
   phone: 'lag', likes: 'lag', peers: 'lag', compare: 'lag', trend: 'lag', trendAir: 'lag', filter: 'lag',
@@ -75,7 +78,7 @@ const BUGS: Partial<Record<KindId, Bug>> = {
   heartbreak: 'jitter', rejection: 'jitter',
 };
 export const bugOf = (kind: KindId): Bug => BUGS[kind] ?? 'weak';
-export const BUG_TIME = { patched: 3, unpatched: 9, max: 6 };
+export const BUG_TIME = { patched: 3, max: 6 };
 export const INPUT_LAG = 0.12;
 
 /** The other path runs a little faster: lighter, brighter, and quicker to spend. */
